@@ -1,5 +1,7 @@
-import os, re, json, zipfile, shutil, secrets, logging, gc
+import os, re, json, zipfile, shutil, secrets, logging, gc, copy, urllib.request
 from pathlib import Path
+from io import BytesIO
+from PIL import Image
 from functools import wraps
 from flask import Flask, render_template_string, request, redirect, url_for, session, jsonify, send_file, abort
 from werkzeug.utils import secure_filename
@@ -13,11 +15,12 @@ MAX_BATCH_IDS = 100
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True, PERMANENT_SESSION_LIFETIME=__import__("datetime").timedelta(hours=12))
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zyron-web")
 
 LOGIN_HTML = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZYRON UABE</title><style>*{box-sizing:border-box}body{margin:0;background:#090d19;color:#edf1ff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}header{height:72px;border-bottom:1px solid #202a43;background:#0d1324;display:flex;align-items:center;justify-content:space-between;padding:0 max(18px,calc((100% - 1100px)/2))}.brand{display:flex;align-items:center;gap:12px}.brand-mark,.logo{display:grid;place-items:center;background:linear-gradient(135deg,#8657ff,#3c9cff);font-weight:900;border-radius:14px;width:42px;height:42px;font-size:22px}.brand small{display:block;color:#8390b0;font-size:9px;letter-spacing:2px}.wrap{max-width:1100px;margin:30px auto;padding:0 16px}.hero{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:30px 0}.eyebrow{color:#a58aff;font-size:11px;letter-spacing:2px;font-weight:800}.hero h1{font-size:clamp(26px,5vw,40px);margin:4px 0}.muted{color:#8e9ab7;font-size:13px}.status{border:1px solid #244c47;color:#73e4c3;background:#102a2a;padding:9px 13px;border-radius:30px;font-size:12px;white-space:nowrap}.status i{display:inline-block;width:7px;height:7px;background:#55ddb0;border-radius:50%;margin-left:6px}.panel,.tool,.login-card{background:#10182b;border:1px solid #202d49;border-radius:18px;padding:20px}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.panel h2,.tool h3{margin:0 0 8px}.upload-btn,button{background:#273654;color:#fff;border:1px solid #3b4d70;border-radius:10px;padding:11px 15px;font-weight:700;cursor:pointer;font-size:13px}.upload-btn,.primary{background:linear-gradient(120deg,#7652ee,#387fe9);border:0}.notice{margin-top:16px;padding:12px;background:#0b1221;border-radius:10px;color:#aab6d2;font-size:12px}.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}.tool span{color:#9c83ff;font-size:11px;font-weight:800}.tool h3{margin-top:10px}.tool p{font-size:12px;color:#8e9ab7;min-height:35px}input,select{width:100%;background:#090f1e;border:1px solid #293957;color:#edf1ff;border-radius:9px;padding:11px;margin:5px 0;font:inherit;font-size:13px}input[type=file]{font-size:11px}.tool button{width:100%;margin-top:8px}.ghost{background:transparent}.objects{max-height:260px;overflow:auto;margin-top:10px}.obj{padding:9px;border-bottom:1px solid #24304a;font-size:11px;overflow-wrap:anywhere}.obj b{color:#b7a4ff}.message{margin:18px 0;padding:12px;border-radius:10px;background:#10182b;color:#b9c8e9;font-size:13px;white-space:pre-wrap}.error{background:#3a1824;color:#ffb7c3;padding:10px;border-radius:9px;margin:12px 0}.login-body{min-height:100vh;display:grid;place-items:center;padding:18px;background:radial-gradient(ellipse at top,#1b2350,#090d19 60%)}.login-card{width:min(100%,390px);text-align:center;padding:32px}.logo{width:64px;height:64px;margin:0 auto 18px;font-size:30px}.login-card h1{margin:5px}.login-card label{display:block;text-align:right;margin-top:20px;font-size:12px;color:#aeb9d4}.wide{width:100%;margin:14px 0}.login-card small,footer{color:#63708f;font-size:10px}footer{text-align:center;padding:30px}@media(max-width:650px){.tools{grid-template-columns:1fr}.hero{align-items:flex-start;flex-direction:column}.panel-head{align-items:flex-start;flex-direction:column}.upload-btn{width:100%;text-align:center}}</style></head><body class="login-body"><main class="login-card"><div class="logo">Z</div><p class="eyebrow">ZYRON UABE WEB</p><h1>مرحباً بك</h1><p class="muted">أدخل كلمة المرور للانتقال إلى مساحة العمل.</p>{% if error %}<div class="error">{{error}}</div>{% endif %}<form method="post" action="/login"><label>كلمة المرور</label><input name="password" type="password" placeholder="أدخل كلمة المرور" required autofocus><button class="primary wide">دخول آمن</button></form><small>© ZYRON OFC</small></main></body></html>'
-INDEX_HTML = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZYRON UABE WEB</title><style>*{box-sizing:border-box}body{margin:0;background:#090d19;color:#edf1ff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}header{height:72px;border-bottom:1px solid #202a43;background:#0d1324;display:flex;align-items:center;justify-content:space-between;padding:0 max(18px,calc((100% - 1100px)/2))}.brand{display:flex;align-items:center;gap:12px}.brand-mark,.logo{display:grid;place-items:center;background:linear-gradient(135deg,#8657ff,#3c9cff);font-weight:900;border-radius:14px;width:42px;height:42px;font-size:22px}.brand small{display:block;color:#8390b0;font-size:9px;letter-spacing:2px}.wrap{max-width:1100px;margin:30px auto;padding:0 16px}.hero{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:30px 0}.eyebrow{color:#a58aff;font-size:11px;letter-spacing:2px;font-weight:800}.hero h1{font-size:clamp(26px,5vw,40px);margin:4px 0}.muted{color:#8e9ab7;font-size:13px}.status{border:1px solid #244c47;color:#73e4c3;background:#102a2a;padding:9px 13px;border-radius:30px;font-size:12px;white-space:nowrap}.status i{display:inline-block;width:7px;height:7px;background:#55ddb0;border-radius:50%;margin-left:6px}.panel,.tool,.login-card{background:#10182b;border:1px solid #202d49;border-radius:18px;padding:20px}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.panel h2,.tool h3{margin:0 0 8px}.upload-btn,button{background:#273654;color:#fff;border:1px solid #3b4d70;border-radius:10px;padding:11px 15px;font-weight:700;cursor:pointer;font-size:13px}.upload-btn,.primary{background:linear-gradient(120deg,#7652ee,#387fe9);border:0}.notice{margin-top:16px;padding:12px;background:#0b1221;border-radius:10px;color:#aab6d2;font-size:12px}.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}.tool span{color:#9c83ff;font-size:11px;font-weight:800}.tool h3{margin-top:10px}.tool p{font-size:12px;color:#8e9ab7;min-height:35px}input,select{width:100%;background:#090f1e;border:1px solid #293957;color:#edf1ff;border-radius:9px;padding:11px;margin:5px 0;font:inherit;font-size:13px}input[type=file]{font-size:11px}.tool button{width:100%;margin-top:8px}.ghost{background:transparent}.objects{max-height:260px;overflow:auto;margin-top:10px}.obj{padding:9px;border-bottom:1px solid #24304a;font-size:11px;overflow-wrap:anywhere}.obj b{color:#b7a4ff}.message{margin:18px 0;padding:12px;border-radius:10px;background:#10182b;color:#b9c8e9;font-size:13px;white-space:pre-wrap}.error{background:#3a1824;color:#ffb7c3;padding:10px;border-radius:9px;margin:12px 0}.login-body{min-height:100vh;display:grid;place-items:center;padding:18px;background:radial-gradient(ellipse at top,#1b2350,#090d19 60%)}.login-card{width:min(100%,390px);text-align:center;padding:32px}.logo{width:64px;height:64px;margin:0 auto 18px;font-size:30px}.login-card h1{margin:5px}.login-card label{display:block;text-align:right;margin-top:20px;font-size:12px;color:#aeb9d4}.wide{width:100%;margin:14px 0}.login-card small,footer{color:#63708f;font-size:10px}footer{text-align:center;padding:30px}@media(max-width:650px){.tools{grid-template-columns:1fr}.hero{align-items:flex-start;flex-direction:column}.panel-head{align-items:flex-start;flex-direction:column}.upload-btn{width:100%;text-align:center}}</style></head><body><header><div class="brand"><div class="brand-mark">Z</div><div><b>ZYRON UABE</b><small>UNITY ASSET WORKSPACE</small></div></div><form method="post" action="/logout"><button class="ghost">خروج</button></form></header><main class="wrap"><section class="hero"><div><p class="eyebrow">WEB EDITION</p><h1>مساحة عمل Unity</h1><p class="muted">ارفع ملف Unity ثم اختر الأداة التي تريد استخدامها.</p></div><div class="status"><i></i> جاهز للعمل</div></section><section class="panel"><div class="panel-head"><div><h2>ملف العمل</h2><p class="muted" id="fileInfo">{{filename}}</p></div><label class="upload-btn">اختيار ملف Unity<input id="unityFile" type="file" hidden></label></div><div id="uploadStatus" class="notice">ارفع ملفاً للبدء. لا تغلق الصفحة أثناء المعالجة.</div></section><section class="tools"><article class="tool"><span>01</span><h3>قائمة PathID</h3><p>عرض PathID و Type و Name والبحث بينها.</p><input id="search" placeholder="بحث بالاسم أو النوع أو PathID"><button onclick="loadObjects()">عرض العناصر</button><div id="objects" class="objects"></div></article><article class="tool"><span>02</span><h3>استخراج TXT / JSON</h3><p>استخراج عنصر واحد أو عدة عناصر في ZIP.</p><input id="extractIds" placeholder="PathID — افصل بينها بفواصل"><select id="extractFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><button onclick="extractFiles()">استخراج الملفات</button></article><article class="tool"><span>03</span><h3>استبدال TXT / JSON</h3><p>استبدال عنصر واحد أو مجموعة باستخدام ملف واحد.</p><input id="replaceIds" placeholder="PathID — افصل بينها بفواصل"><select id="replaceFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><input id="replaceFile" type="file" accept=".txt,.json"><button onclick="replaceFiles()">تطبيق الاستبدال</button></article><article class="tool"><span>04</span><h3>استبدال جماعي ZIP</h3><p>يقرأ PathID من أسماء ملفات TXT/JSON داخل ZIP.</p><input id="massIds" placeholder="PathID المحددة"><select id="massFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><input id="massFile" type="file" accept=".zip"><button onclick="replaceZip()">استبدال من ZIP</button></article><article class="tool"><span>05</span><h3>استخراج صور PNG</h3><p>استخراج كل الصور أو تحديدها عبر PathID أو Type أو Name.</p><select id="pngMode"><option value="all">كل الصور</option><option value="pathid">PathID</option><option value="type">Type</option><option value="name">Name</option></select><input id="pngValue" placeholder="قيمة التحديد (اتركها فارغة لاستخراج الكل)"><button onclick="pngExport()">استخراج PNG إلى ZIP</button></article><article class="tool"><span>06</span><h3>ضغط وحفظ</h3><p>إعادة حفظ ملف Unity بطريقة الضغط المطلوبة.</p><select id="packer"><option>original</option><option>lzma</option><option>lz4</option><option>lz4hc</option><option>none</option></select><button onclick="packFile()">إنشاء الملف النهائي</button></article></section><div id="message" class="message"></div><footer>ZYRON UABE WEB · © ZYRON OFC</footer></main><script>const $=id=>document.getElementById(id);function msg(t,err=false){$("message").textContent=t;$("message").style.color=err?"#ff9eae":"#b9c8e9"}async function api(url,opts={}){let r=await fetch(url,opts);let d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||"حدث خطأ.");return d}async function upload(){let f=$("unityFile").files[0];if(!f)return;let fd=new FormData();fd.append("file",f);$("uploadStatus").textContent="جارٍ رفع وفحص الملف...";try{let d=await api("/upload",{method:"POST",body:fd});$("fileInfo").textContent=d.filename+" · "+d.count+" عنصر";$("uploadStatus").textContent="تم تحميل الملف بنجاح. عدد العناصر: "+d.count;msg("تم تجهيز ملف العمل.");}catch(e){$("uploadStatus").textContent=e.message;msg(e.message,true)}}$("unityFile").addEventListener("change",upload);async function loadObjects(){try{let d=await api("/objects?q="+encodeURIComponent($("search").value));$("objects").innerHTML=d.items.map(x=>`<div class="obj"><b>${x.path_id}</b> · ${esc(x.type)} · ${esc(x.name)}</div>`).join("")||"لا توجد نتائج";msg("عدد النتائج: "+d.total+(d.total>5000?" — عُرض أول 5000":""));}catch(e){msg(e.message,true)}}function esc(s){return String(s).replace(/[&<>"\']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c]))}async function downloadResult(d){if(d.download)location.href=d.download;msg("اكتملت العملية. بدأ تنزيل الملف.");}async function extractFiles(){try{let d=await api("/extract",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:$("extractIds").value,format:$("extractFormat").value})});msg("تم استخراج "+d.count+" ملف.");downloadResult(d)}catch(e){msg(e.message,true)}}async function replaceFiles(){try{let f=$("replaceFile").files[0];if(!f)throw Error("اختر ملف التعديل.");let fd=new FormData();fd.append("file",f);fd.append("ids",$("replaceIds").value);fd.append("format",$("replaceFormat").value);let d=await api("/replace",{method:"POST",body:fd});msg("نجح استبدال "+d.success+" عنصر.\\n"+(d.failed||[]).join("\\n"));downloadResult(d)}catch(e){msg(e.message,true)}}async function replaceZip(){try{let f=$("massFile").files[0];if(!f)throw Error("اختر ZIP.");let fd=new FormData();fd.append("file",f);fd.append("ids",$("massIds").value);fd.append("format",$("massFormat").value);let d=await api("/replace-zip",{method:"POST",body:fd});msg("نجح استبدال "+d.success+" عنصر.\\n"+(d.failed||[]).join("\\n"));downloadResult(d)}catch(e){msg(e.message,true)}}async function pngExport(){try{let d=await api("/png-export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({selector:$("pngMode").value,value:$("pngValue").value})});msg("تم استخراج "+d.count+" صورة PNG.");downloadResult(d)}catch(e){msg(e.message,true)}}async function packFile(){try{let fd=new FormData();fd.append("packer",$("packer").value);let d=await api("/pack",{method:"POST",body:fd});msg("تم إنشاء الملف النهائي.");downloadResult(d)}catch(e){msg(e.message,true)}}</script></body></html>'
+INDEX_HTML = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZYRON UABE WEB</title><style>*{box-sizing:border-box}body{margin:0;background:#090d19;color:#edf1ff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}header{height:72px;border-bottom:1px solid #202a43;background:#0d1324;display:flex;align-items:center;justify-content:space-between;padding:0 max(18px,calc((100% - 1100px)/2))}.brand{display:flex;align-items:center;gap:12px}.brand-mark,.logo{display:grid;place-items:center;background:linear-gradient(135deg,#8657ff,#3c9cff);font-weight:900;border-radius:14px;width:42px;height:42px;font-size:22px}.brand small{display:block;color:#8390b0;font-size:9px;letter-spacing:2px}.wrap{max-width:1100px;margin:30px auto;padding:0 16px}.hero{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:30px 0}.eyebrow{color:#a58aff;font-size:11px;letter-spacing:2px;font-weight:800}.hero h1{font-size:clamp(26px,5vw,40px);margin:4px 0}.muted{color:#8e9ab7;font-size:13px}.status{border:1px solid #244c47;color:#73e4c3;background:#102a2a;padding:9px 13px;border-radius:30px;font-size:12px;white-space:nowrap}.status i{display:inline-block;width:7px;height:7px;background:#55ddb0;border-radius:50%;margin-left:6px}.panel,.tool,.login-card{background:#10182b;border:1px solid #202d49;border-radius:18px;padding:20px}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.panel h2,.tool h3{margin:0 0 8px}.upload-btn,button{background:#273654;color:#fff;border:1px solid #3b4d70;border-radius:10px;padding:11px 15px;font-weight:700;cursor:pointer;font-size:13px}.upload-btn,.primary{background:linear-gradient(120deg,#7652ee,#387fe9);border:0}.notice{margin-top:16px;padding:12px;background:#0b1221;border-radius:10px;color:#aab6d2;font-size:12px}.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}.tool span{color:#9c83ff;font-size:11px;font-weight:800}.tool h3{margin-top:10px}.tool p{font-size:12px;color:#8e9ab7;min-height:35px}input,select{width:100%;background:#090f1e;border:1px solid #293957;color:#edf1ff;border-radius:9px;padding:11px;margin:5px 0;font:inherit;font-size:13px}input[type=file]{font-size:11px}.tool button{width:100%;margin-top:8px}.ghost{background:transparent}.objects{max-height:260px;overflow:auto;margin-top:10px}.obj{padding:9px;border-bottom:1px solid #24304a;font-size:11px;overflow-wrap:anywhere}.obj b{color:#b7a4ff}.message{margin:18px 0;padding:12px;border-radius:10px;background:#10182b;color:#b9c8e9;font-size:13px;white-space:pre-wrap}.error{background:#3a1824;color:#ffb7c3;padding:10px;border-radius:9px;margin:12px 0}.login-body{min-height:100vh;display:grid;place-items:center;padding:18px;background:radial-gradient(ellipse at top,#1b2350,#090d19 60%)}.login-card{width:min(100%,390px);text-align:center;padding:32px}.logo{width:64px;height:64px;margin:0 auto 18px;font-size:30px}.login-card h1{margin:5px}.login-card label{display:block;text-align:right;margin-top:20px;font-size:12px;color:#aeb9d4}.wide{width:100%;margin:14px 0}.login-card small,footer{color:#63708f;font-size:10px}footer{text-align:center;padding:30px}@media(max-width:650px){.tools{grid-template-columns:1fr}.hero{align-items:flex-start;flex-direction:column}.panel-head{align-items:flex-start;flex-direction:column}.upload-btn{width:100%;text-align:center}}</style></head><body><header><div class="brand"><div class="brand-mark">Z</div><div><b>ZYRON UABE</b><small>UNITY ASSET WORKSPACE</small></div></div><form method="post" action="/logout"><button class="ghost">خروج</button></form></header><main class="wrap"><section class="hero"><div><p class="eyebrow">WEB EDITION</p><h1>مساحة عمل Unity</h1><p class="muted">ارفع ملف Unity ثم اختر الأداة التي تريد استخدامها.</p></div><div class="status"><i></i> جاهز للعمل</div></section><section class="panel"><div class="panel-head"><div><h2>ملف العمل</h2><p class="muted" id="fileInfo">{{filename}}</p></div><label class="upload-btn">اختيار ملف Unity<input id="unityFile" type="file" hidden></label></div><div id="uploadStatus" class="notice">ارفع ملفاً للبدء. لا تغلق الصفحة أثناء المعالجة.</div></section><section class="tools"><article class="tool"><span>01</span><h3>قائمة PathID</h3><p>عرض PathID و Type و Name والبحث بينها.</p><input id="search" placeholder="بحث بالاسم أو النوع أو PathID"><button onclick="loadObjects()">عرض العناصر</button><button class="ghost" onclick="downloadPathIDs()">تنزيل قائمة PathID</button><div id="objects" class="objects"></div></article><article class="tool"><span>02</span><h3>استخراج TXT / JSON</h3><p>استخراج عنصر واحد أو عدة عناصر في ZIP.</p><input id="extractIds" placeholder="PathID — افصل بينها بفواصل"><select id="extractFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><button onclick="extractFiles()">استخراج الملفات</button></article><article class="tool"><span>03</span><h3>استبدال TXT / JSON</h3><p>استبدال عنصر واحد أو مجموعة باستخدام ملف واحد.</p><input id="replaceIds" placeholder="PathID — افصل بينها بفواصل"><select id="replaceFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><input id="replaceFile" type="file" accept=".txt,.json"><button onclick="replaceFiles()">تطبيق الاستبدال</button></article><article class="tool"><span>04</span><h3>استبدال جماعي ZIP</h3><p>يقرأ PathID من أسماء ملفات TXT/JSON داخل ZIP.</p><input id="massIds" placeholder="PathID المحددة"><select id="massFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><input id="massFile" type="file" accept=".zip"><button onclick="replaceZip()">استبدال من ZIP</button></article><article class="tool"><span>05</span><h3>حذف عناصر Unity</h3><p>حذف عنصر حسب PathID أو Type أو اسم يحتوي على النص. احتفظ بنسخة أصلية دائماً.</p><select id="deleteMode"><option value="pathid">PathID</option><option value="type">Type</option><option value="name">Name يحتوي على</option></select><input id="deleteValue" placeholder="القيمة المراد حذفها"><button onclick="deleteObjects()">حذف العناصر المحددة</button></article><article class="tool"><span>05</span><h3>استخراج صور PNG</h3><p>استخراج كل الصور أو تحديدها عبر PathID أو Type أو Name.</p><select id="pngMode"><option value="all">كل الصور</option><option value="pathid">PathID</option><option value="type">Type</option><option value="name">Name</option></select><input id="pngValue" placeholder="قيمة التحديد (اتركها فارغة لاستخراج الكل)"><button onclick="pngExport()">استخراج PNG إلى ZIP</button></article><article class="tool"><span>06</span><h3>استبدال صور PNG</h3><p>ارفع ZIP يحتوي صوراً بأسماء تبدأ بـ PathID، مثل 12345_avatar.png. يدعم Texture2D حالياً.</p><input id="pngReplaceZip" type="file" accept=".zip"><button onclick="pngReplace()">استبدال الصور</button></article><article class="tool"><span>06</span><h3>ضغط وحفظ</h3><p>إعادة حفظ ملف Unity بطريقة الضغط المطلوبة.</p><select id="packer"><option>original</option><option>lzma</option><option>lz4</option><option>lz4hc</option><option>none</option></select><button onclick="packFile()">إنشاء الملف النهائي</button></article><article class="tool"><span>07</span><h3>تعديل جماعي حسب Type / Name</h3><p>حدد العناصر حسب النوع أو جزء من الاسم، ثم استخرجها أو استبدلها بملف ZIP.</p><select id="massScope"><option value="type">Type</option><option value="name">Name يحتوي على</option></select><input id="massValue" placeholder="مثال: TextAsset أو اسم العنصر"><select id="massAction"><option value="extract">استخراج TXT</option><option value="replace">استبدال من ZIP</option></select><input id="scopeZip" type="file" accept=".zip"><button onclick="massByScope()">تنفيذ التعديل الجماعي</button></article><article class="tool"><span>08</span><h3>استبدال النص داخل ZIP</h3><p>يستبدل نصاً داخل جميع ملفات TXT مع الحفاظ على بقية محتويات ZIP.</p><input id="textZip" type="file" accept=".zip"><input id="findText" placeholder="النص الذي تريد البحث عنه"><input id="replaceText" placeholder="النص البديل"><button onclick="replaceTextZip()">استبدال النصوص</button></article><article class="tool"><span>09</span><h3>أدوات Scripts</h3><p>أدوات معالجة MeshCollider و Avatar Headshot. تنشئ نسخة جديدة ولا تستبدل الأصل مباشرة.</p><select id="scriptAction"><option value="mesh">MeshCollider Test</option><option value="avatar">Avatar Headshot</option></select><button onclick="runScript()">تشغيل الأداة</button></article><article class="tool"><span>10</span><h3>اختراق الجدران داخل ZIP</h3><p>يفحص ZIP ويعدّل أكبر ملف MeshCollider داخله ثم يعيده إلى ZIP بالضغط المختار.</p><input id="wallZip" type="file" accept=".zip"><select id="wallPacker"><option value="original">Original</option><option value="lzma">LZMA</option><option value="lz4">LZ4</option><option value="lz4hc">LZ4HC</option><option value="none">None</option></select><button onclick="wallZipTool()">معالجة الخريطة</button></article><article class="tool"><span>10</span><h3>Location Reveal</h3><p>تطبيق ملفات Shader TXT الموجودة في مجلد shader_colors على GitHub.</p><select id="revealKind"><option value="shader">Shader</option><option value="optional">Optional</option></select><select id="revealColor"><option value="red">Red</option><option value="yellow">Yellow</option><option value="blue">Blue</option><option value="coldblue">Cold Blue</option><option value="green">Green</option><option value="purple">Purple</option><option value="3d">3D</option></select><button onclick="locationReveal()">تشغيل Location Reveal</button></article><article class="tool"><span>11</span><h3>استبدال ملفات متعددة</h3><p>ارفع عدة ملفات TXT/JSON، ويُقرأ PathID من بداية اسم كل ملف.</p><select id="pairsFormat"><option value="txt">TXT</option><option value="json">JSON</option></select><input id="pairsFiles" type="file" multiple accept=".txt,.json"><button onclick="replacePairs()">استبدال الملفات المحددة</button></article><article class="tool"><span>10</span><h3>لوحة RGB</h3><p>اختر لوناً وانسخ قيمة HEX أو RGBA.</p><input id="rgbColor" type="color" value="#ff0000"><button onclick="copyRGB()">نسخ HEX / RGBA</button><div id="rgbValue" class="notice">#FF0000 · RGBA(255, 0, 0, 255)</div></article></section><div id="message" class="message"></div><footer>ZYRON UABE WEB · © ZYRON OFC</footer></main><script>const $=id=>document.getElementById(id);function msg(t,err=false){$("message").textContent=t;$("message").style.color=err?"#ff9eae":"#b9c8e9"}async function api(url,opts={}){let r=await fetch(url,opts);let d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||"حدث خطأ.");return d}async function upload(){let f=$("unityFile").files[0];if(!f)return;let fd=new FormData();fd.append("file",f);$("uploadStatus").textContent="جارٍ رفع وفحص الملف...";try{let d=await api("/upload",{method:"POST",body:fd});$("fileInfo").textContent=d.filename+" · "+d.count+" عنصر";$("uploadStatus").textContent="تم تحميل الملف بنجاح. عدد العناصر: "+d.count;msg("تم تجهيز ملف العمل.");}catch(e){$("uploadStatus").textContent=e.message;msg(e.message,true)}}$("unityFile").addEventListener("change",upload);async function loadObjects(){try{let d=await api("/objects?q="+encodeURIComponent($("search").value));$("objects").innerHTML=d.items.map(x=>`<div class="obj"><b>${x.path_id}</b> · ${esc(x.type)} · ${esc(x.name)}</div>`).join("")||"لا توجد نتائج";msg("عدد النتائج: "+d.total+(d.total>5000?" — عُرض أول 5000":""));}catch(e){msg(e.message,true)}}function esc(s){return String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll("\"","&quot;").replaceAll(String.fromCharCode(39),"&#39;")}async function downloadResult(d){if(d.download)location.href=d.download;msg(d.message||"اكتملت العملية. بدأ تنزيل الملف.");}async function downloadPathIDs(){try{let d=await api("/pathids");downloadResult(d)}catch(e){msg(e.message,true)}}async function extractFiles(){try{let d=await api("/extract",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:$("extractIds").value,format:$("extractFormat").value})});msg("تم استخراج "+d.count+" ملف.");downloadResult(d)}catch(e){msg(e.message,true)}}async function replaceFiles(){try{let f=$("replaceFile").files[0];if(!f)throw Error("اختر ملف التعديل.");let fd=new FormData();fd.append("file",f);fd.append("ids",$("replaceIds").value);fd.append("format",$("replaceFormat").value);let d=await api("/replace",{method:"POST",body:fd});msg("نجح استبدال "+d.success+" عنصر.\\n"+(d.failed||[]).join("\\n"));downloadResult(d)}catch(e){msg(e.message,true)}}async function replaceZip(){try{let f=$("massFile").files[0];if(!f)throw Error("اختر ZIP.");let fd=new FormData();fd.append("file",f);fd.append("ids",$("massIds").value);fd.append("format",$("massFormat").value);let d=await api("/replace-zip",{method:"POST",body:fd});msg("نجح استبدال "+d.success+" عنصر.\\n"+(d.failed||[]).join("\\n"));downloadResult(d)}catch(e){msg(e.message,true)}}async function wallZipTool(){try{let f=$("wallZip").files[0];if(!f)throw Error("اختر ملف ZIP للخريطة.");let fd=new FormData();fd.append("file",f);fd.append("packer",$("wallPacker").value);let d=await api("/wall-zip",{method:"POST",body:fd});msg(d.message);downloadResult(d)}catch(e){msg(e.message,true)}}async function locationReveal(){try{let fd=new FormData();fd.append("kind",$("revealKind").value);fd.append("color",$("revealColor").value);let d=await api("/location-reveal",{method:"POST",body:fd});msg(d.message);downloadResult(d)}catch(e){msg(e.message,true)}}async function replacePairs(){try{let files=$("pairsFiles").files;if(!files.length)throw Error("اختر ملفات TXT/JSON.");let fd=new FormData();fd.append("format",$("pairsFormat").value);for(let f of files)fd.append("files",f);let d=await api("/replace-pairs",{method:"POST",body:fd});msg("نجح استبدال "+d.success+" عنصر.\\n"+(d.failed||[]).join("\\n"));downloadResult(d)}catch(e){msg(e.message,true)}}async function deleteObjects(){try{let mode=$("deleteMode").value,value=$("deleteValue").value.trim();if(!value)throw Error("أدخل PathID أو Type أو Name.");if(!confirm("تحذير: الحذف يغيّر ملف Unity الحالي وقد يؤثر في العناصر التي تشير إلى العنصر المحذوف. هل تملك نسخة احتياطية وتريد المتابعة؟"))return;let fd=new FormData();fd.append("mode",mode);fd.append("value",value);let d=await api("/delete-objects",{method:"POST",body:fd});msg(d.message);downloadResult(d);loadObjects()}catch(e){msg(e.message,true)}}async function pngReplace(){try{let f=$("pngReplaceZip").files[0];if(!f)throw Error("اختر ZIP يحتوي صور PNG.");let fd=new FormData();fd.append("file",f);let d=await api("/png-replace",{method:"POST",body:fd});msg("تم استبدال "+d.success+" صورة. العناصر التي لم تنجح: "+(d.failed||[]).join(", "));downloadResult(d)}catch(e){msg(e.message,true)}}async function pngExport(){try{let d=await api("/png-export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({selector:$("pngMode").value,value:$("pngValue").value})});msg("تم استخراج "+d.count+" صورة PNG.");downloadResult(d)}catch(e){msg(e.message,true)}}async function packFile(){try{let fd=new FormData();fd.append("packer",$("packer").value);let d=await api("/pack",{method:"POST",body:fd});msg("تم إنشاء الملف النهائي.");downloadResult(d)}catch(e){msg(e.message,true)}}async function massByScope(){try{let fd=new FormData();fd.append("scope",$("massScope").value);fd.append("value",$("massValue").value);fd.append("action",$("massAction").value);let f=$("scopeZip").files[0];if($ ("massAction").value==="replace"){if(!f)throw Error("اختر ملف ZIP للاستبدال.");fd.append("file",f)}let d=await api("/mass-scope",{method:"POST",body:fd});msg("تمت العملية. العناصر: "+(d.count||d.success||0));downloadResult(d)}catch(e){msg(e.message,true)}}async function replaceTextZip(){try{let f=$("textZip").files[0];if(!f)throw Error("اختر ملف ZIP.");let fd=new FormData();fd.append("file",f);fd.append("search",$("findText").value);fd.append("replacement",$("replaceText").value);let d=await api("/text-zip",{method:"POST",body:fd});msg("تم تعديل "+d.changed_files+" ملف TXT، وعدد الاستبدالات "+d.replacements);downloadResult(d)}catch(e){msg(e.message,true)}}async function runScript(){try{let fd=new FormData();fd.append("action",$("scriptAction").value);let d=await api("/script-tool",{method:"POST",body:fd});msg(d.message||"اكتملت الأداة.");downloadResult(d)}catch(e){msg(e.message,true)}}function copyRGB(){let h=$("rgbColor").value.toUpperCase(),r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(5,7),16),v=h+" · RGBA("+[r,g,b,255].join(", ")+")";$ ("rgbValue").textContent=v;navigator.clipboard?.writeText(v).then(()=>msg("تم نسخ "+v)).catch(()=>msg(v))}$("rgbColor").addEventListener("input",()=>{let h=$("rgbColor").value.toUpperCase(),r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(5,7),16);$("rgbValue").textContent=h+" · RGBA("+[r,g,b,255].join(", ")+")"});</script></body></html>'
 
 def workdir():
     p = DATA_DIR / str(session.get("workspace") or "")
@@ -124,6 +127,17 @@ def objects():
         log.exception("Object listing failed")
         return jsonify(ok=False,error="تعذّرت قراءة العناصر."),400
 
+@app.get("/pathids")
+@logged_in
+def pathids():
+    try:
+        env=ArisuFxPy.load(str(current_asset()))
+        rows=[f"{int(o.path_id)}\t{typ(o)}\t{name(o)}" for o in env.objects]
+        del env; gc.collect()
+        out=workdir()/"ZYRON_PathID_List.txt"; out.write_text("PathID\tType\tName\n"+"\n".join(rows),encoding="utf-8")
+        return jsonify(ok=True,count=len(rows),download=url_for("download",filename=out.name))
+    except Exception as e: return jsonify(ok=False,error=str(e)[:400]),400
+
 @app.post("/extract")
 @logged_in
 def extract():
@@ -164,6 +178,7 @@ def replace():
     try:
         source=current_asset()
         fmt=request.form.get("format","txt").lower()
+        if fmt not in {"txt", "json"}: raise ValueError("الصيغة غير مدعومة.")
         ids=parse_ids(request.form.get("ids",""))
         f=request.files.get("file")
         if not f: raise ValueError("اختر ملف TXT أو JSON.")
@@ -243,6 +258,233 @@ def replace_zip():
         log.exception("ZIP replace failed")
         return jsonify(ok=False,error=str(e)[:600]),400
 
+@app.post("/replace-pairs")
+@logged_in
+def replace_pairs_route():
+    try:
+        fmt=request.form.get("format","txt").lower()
+        if fmt not in {"txt","json"}: raise ValueError("الصيغة غير مدعومة.")
+        files=request.files.getlist("files")
+        if not files: raise ValueError("لم يتم اختيار ملفات.")
+        if len(files)>MAX_BATCH_IDS: raise ValueError(f"الحد الأقصى {MAX_BATCH_IDS} ملفاً في المرة الواحدة.")
+        env=ArisuFxPy.load(str(current_asset())); objmap={int(o.path_id):o for o in env.objects}; ok=[]; failed=[]
+        for f in files:
+            base=secure_filename(f.filename or "")
+            if Path(base).suffix.lower()!="."+fmt: failed.append((base,"امتداد الملف لا يطابق الصيغة")); continue
+            match=re.match(r"^(?:ZYRON|OUSIM)_(-?\d+)(?:_|$)",Path(base).stem,re.I)
+            try: pid=int(match.group(1)) if match else int(Path(base).stem)
+            except ValueError: failed.append((base,"اسم الملف لا يبدأ بـ PathID")); continue
+            obj=objmap.get(pid)
+            if obj is None: failed.append((pid,"PathID غير موجود")); continue
+            try:
+                content=f.read().decode("utf-8-sig")
+                if fmt=="txt" and typ(obj)=="TextAsset":
+                    a=obj.parse_as_object(); a.m_Script=content; a.save()
+                else:
+                    data=json.loads(content)
+                    if not isinstance(data,dict): raise ValueError("يجب أن يكون JSON object")
+                    obj.patch(data)
+                ok.append(pid)
+            except Exception as e: failed.append((pid,str(e)[:160]))
+        if not ok: raise ValueError("لم ينجح استبدال أي ملف. "+" | ".join(str(x) for x in failed[:8]))
+        raw=env.file.save(packer="original"); out=workdir()/"ZYRON_PAIRS_MODIFIED.unity"; out.write_bytes(raw); shutil.copy2(out,current_asset())
+        del env; gc.collect()
+        return jsonify(ok=True,success=len(ok),failed=failed,download=url_for("download",filename=out.name))
+    except Exception as e:
+        log.exception("Pair replace failed"); return jsonify(ok=False,error=str(e)[:550]),400
+
+@app.post("/location-reveal")
+@logged_in
+def location_reveal():
+    try:
+        kind=request.form.get("kind"); color=request.form.get("color")
+        ids={"shader":[-6752853195891321129,-3333330928057165289,-2201932135457296856,839317541599106419,6276975003217442154],"optional":[-6752853195891321129,-723329848025175956,-2201932135457296856,-3333330928057165289,6276975003217442154,839317541599106419]}
+        colors={"red":["red","rouge","احمر"],"yellow":["yellow","jaune","asfar","اصفر"],"blue":["blue","bleu","azraq","ازرق"],"coldblue":["coldblue","cold_blue","bluecold","iceblue","icyblue","cold-blue","ازرقبارد"],"green":["green","vert","akhdar","اخضر"],"purple":["purple","violet","banafsaji","بنفسجي"],"3d":["3d","3-d","three_d","threed"]}
+        if kind not in ids or color not in colors: raise ValueError("نوع أو لون Location Reveal غير صحيح.")
+        api_url="https://api.github.com/repos/madmadaldyn459-rgb/UABE/contents/shader_colors"
+        req=urllib.request.Request(api_url,headers={"User-Agent":"ZYRON-UABE-Web","Accept":"application/vnd.github+json"})
+        with urllib.request.urlopen(req,timeout=25) as response: listing=json.loads(response.read().decode("utf-8"))
+        candidates=[]
+        for item in listing if isinstance(listing,list) else []:
+            if item.get("type")!="file" or not str(item.get("name","" )).lower().endswith(".txt"): continue
+            stem=re.sub(r"[^a-z0-9\u0600-\u06ff]","",Path(item["name"]).stem.casefold())
+            if any(re.sub(r"[^a-z0-9\u0600-\u06ff]","",a.casefold()) in stem for a in colors[color]): candidates.append(item)
+        if not candidates: raise ValueError("لم أجد ملف TXT لهذا اللون في مجلد shader_colors على GitHub.")
+        candidates.sort(key=lambda x:(len(Path(x.get("name","")).stem),x.get("name","").casefold()))
+        url=candidates[0].get("download_url")
+        if not url: raise ValueError("رابط ملف اللون غير متوفر.")
+        req=urllib.request.Request(url,headers={"User-Agent":"ZYRON-UABE-Web"})
+        with urllib.request.urlopen(req,timeout=30) as response: patch=json.loads(response.read().decode("utf-8-sig"))
+        if not isinstance(patch,dict): raise ValueError("ملف اللون ليس JSON object.")
+        required={"m_Name","m_ParsedForm","platforms","offsets","compressedLengths","decompressedLengths","compressedBlob","stageCounts","m_Dependencies","m_NonModifiableTextures","m_ShaderIsBaked"}
+        if required.difference(patch): raise ValueError("ملف اللون لا يحتوي بيانات Shader كاملة.")
+        env=ArisuFxPy.load(str(current_asset())); objmap={int(o.path_id):o for o in env.objects}; changed=[]; skipped=[]
+        for pid in ids[kind]:
+            obj=objmap.get(pid)
+            if obj is None: skipped.append(pid); continue
+            if typ(obj).casefold()!="shader": skipped.append(pid); continue
+            try: obj.patch(copy.deepcopy(patch)); changed.append(pid)
+            except Exception: skipped.append(pid); log.exception("Location reveal patch failed: %s",pid)
+        if not changed: raise ValueError("لم يتم العثور على Shader صالح للتعديل ضمن PathID المحددة.")
+        raw=env.file.save(packer="original"); out=workdir()/f"ZYRON_LOCATION_{kind.upper()}_{color.upper()}.unity"; out.write_bytes(raw); shutil.copy2(out,current_asset())
+        del env; gc.collect()
+        return jsonify(ok=True,message=f"تم تعديل {len(changed)} Shader. العناصر التي تم تجاوزها: {len(skipped)}.",download=url_for("download",filename=out.name))
+    except Exception as e:
+        log.exception("Location reveal failed"); return jsonify(ok=False,error=str(e)[:500]),400
+
+@app.post("/delete-objects")
+@logged_in
+def delete_objects():
+    env = None
+    check = None
+    try:
+        mode = request.form.get("mode", "")
+        value = request.form.get("value", "").strip()
+        if mode not in {"pathid", "type", "name"}:
+            raise ValueError("طريقة التحديد غير صحيحة.")
+        if not value:
+            raise ValueError("أدخل قيمة البحث.")
+        wanted_ids = set(parse_ids(value)) if mode == "pathid" else None
+        env = ArisuFxPy.load(str(current_asset()))
+        files = getattr(env, "files", None)
+        if not isinstance(files, dict) or not files:
+            raise ValueError("لم أستطع الوصول إلى جداول ملفات Unity الداخلية.")
+        matches = []
+        owners = []
+        for asset in files.values():
+            object_table = getattr(asset, "objects", None)
+            if not isinstance(object_table, dict):
+                continue
+            for pid, obj in list(object_table.items()):
+                try:
+                    object_id = int(pid)
+                    if mode == "pathid":
+                        selected = object_id in wanted_ids
+                    elif mode == "type":
+                        selected = typ(obj).casefold() == value.casefold()
+                    else:
+                        selected = value.casefold() in name(obj).casefold()
+                    if selected:
+                        matches.append((asset, object_id, obj))
+                except Exception:
+                    continue
+        if not matches:
+            raise ValueError("لم يتم العثور على عناصر مطابقة.")
+        if len(matches) > 5000:
+            raise ValueError("عدد العناصر المحددة يتجاوز حد الحذف 5000.")
+
+        removed_ids = set()
+        by_asset = {}
+        for asset, pid, obj in matches:
+            by_asset.setdefault(id(asset), (asset, []))[1].append(pid)
+            removed_ids.add(pid)
+        removed_count = 0
+        for asset, ids_to_remove in by_asset.values():
+            table = asset.objects
+            for pid in ids_to_remove:
+                if pid in table:
+                    del table[pid]
+                    removed_count += 1
+            # Remove script-type table references to the deleted local IDs.
+            script_types = getattr(asset, "script_types", None)
+            if isinstance(script_types, list):
+                asset.script_types = [
+                    item for item in script_types
+                    if int(getattr(item, "local_identifier_in_file", -1)) not in set(ids_to_remove)
+                ]
+            # Remove matching AssetBundle container entries where the pointer can be resolved.
+            bundle_data = getattr(asset, "assetbundle", None)
+            container_entries = getattr(bundle_data, "m_Container", None) if bundle_data is not None else None
+            if isinstance(container_entries, list):
+                kept_entries = []
+                container_changed = False
+                for entry in container_entries:
+                    try:
+                        pointer = entry[1]
+                        target = getattr(pointer, "asset", None)
+                        target_id = int(getattr(target, "path_id", -1))
+                        if target_id in set(ids_to_remove):
+                            container_changed = True
+                            continue
+                    except Exception:
+                        pass
+                    kept_entries.append(entry)
+                if container_changed:
+                    bundle_data.m_Container = kept_entries
+                    bundle_object = next((item for item in table.values() if typ(item).casefold() == "assetbundle"), None)
+                    if bundle_object is not None:
+                        bundle_object.patch(bundle_data)
+
+        raw = env.file.save(packer="original")
+        if not isinstance(raw, (bytes, bytearray)):
+            raise TypeError("المكتبة لم تُرجع ملف Unity صالحاً بعد الحذف.")
+        # Re-open the generated bytes and verify the selected PathIDs are absent.
+        check = ArisuFxPy.load(bytes(raw))
+        remaining = {int(obj.path_id) for obj in check.objects}
+        still_present = removed_ids.intersection(remaining)
+        if still_present:
+            raise ValueError("فشل التحقق من الحذف لبعض العناصر؛ لم يتم اعتماد الملف المعدّل.")
+        out = workdir() / "ZYRON_OBJECTS_DELETED.unity"
+        out.write_bytes(raw)
+        shutil.copy2(out, current_asset())
+        del check
+        check = None
+        del env
+        env = None
+        gc.collect()
+        message = f"تم حذف {removed_count} عنصر والتحقق من اختفائها من جدول العناصر. احتفظ بالنسخة الأصلية لأن المراجع الخارجية داخل بيانات أخرى قد تظل تشير إلى العناصر المحذوفة."
+        return jsonify(ok=True, count=removed_count, message=message, download=url_for("download", filename=out.name))
+    except Exception as e:
+        if check is not None:
+            del check
+        if env is not None:
+            del env
+        gc.collect()
+        log.exception("Object deletion failed")
+        return jsonify(ok=False, error=str(e)[:500]), 400
+
+@app.post("/png-replace")
+@logged_in
+def png_replace():
+    try:
+        f=request.files.get("file")
+        if not f: raise ValueError("ارفع ملف ZIP يحتوي صور PNG.")
+        zpath=workdir()/"png_replacements.zip"; f.save(zpath)
+        env=ArisuFxPy.load(str(current_asset()))
+        objmap={int(o.path_id):o for o in env.objects}
+        success=[]; failed=[]
+        with zipfile.ZipFile(zpath,"r") as archive:
+            members=[m for m in archive.infolist() if not m.is_dir()]
+            if not members: raise ValueError("ملف ZIP فارغ.")
+            if len(members)>1000 or sum(m.file_size for m in members)>200*1024*1024: raise ValueError("ZIP يتجاوز الحد: 1000 ملف أو 200MB.")
+            for member in members:
+                base=Path(member.filename).name
+                if Path(base).suffix.lower()!=".png": continue
+                match=re.match(r"^(-?\d+)(?:_|$)",Path(base).stem)
+                if not match: failed.append(base+": اسم الملف يجب أن يبدأ بـ PathID"); continue
+                pid=int(match.group(1)); obj=objmap.get(pid)
+                if obj is None: failed.append(f"{pid}: PathID غير موجود"); continue
+                if typ(obj)!="Texture2D": failed.append(f"{pid}: النوع {typ(obj)} غير مدعوم للاستبدال حالياً"); continue
+                try:
+                    raw=archive.read(member)
+                    with Image.open(BytesIO(raw)) as source_image:
+                        source_image.load()
+                        replacement_image=source_image.convert("RGBA")
+                    parsed=obj.parse_as_object()
+                    parsed.image=replacement_image
+                    parsed.save()
+                    success.append(pid)
+                except Exception as exc:
+                    failed.append(f"{pid}: {str(exc)[:140]}")
+        if not success: raise ValueError("لم يتم استبدال أي صورة. تأكد من PathID وأن العناصر من نوع Texture2D. " + " | ".join(failed[:8]))
+        raw=env.file.save(packer="original")
+        if not isinstance(raw,(bytes,bytearray)): raise TypeError("لم تُرجع المكتبة ملف Unity صالحاً.")
+        out=workdir()/"ZYRON_PNG_REPLACED.unity"; out.write_bytes(raw); shutil.copy2(out,current_asset())
+        del env; gc.collect()
+        return jsonify(ok=True,success=len(success),failed=failed,download=url_for("download",filename=out.name))
+    except Exception as e:
+        log.exception("PNG replace failed"); return jsonify(ok=False,error=str(e)[:600]),400
+
 @app.post("/pack")
 @logged_in
 def pack():
@@ -293,6 +535,316 @@ def png_export():
     except Exception as e:
         log.exception("PNG export failed")
         return jsonify(ok=False,error=str(e)[:500]),400
+
+@app.post("/mass-scope")
+@logged_in
+def mass_scope():
+    try:
+        scope=request.form.get("scope"); value=request.form.get("value","").strip(); action=request.form.get("action","extract")
+        if scope not in {"type","name"}: raise ValueError("نوع التحديد غير صحيح.")
+        if not value: raise ValueError("أدخل قيمة Type أو Name.")
+        env=ArisuFxPy.load(str(current_asset()))
+        selected=[o for o in env.objects if (typ(o).casefold()==value.casefold() if scope=="type" else value.casefold() in name(o).casefold())]
+        if not selected: raise ValueError("لم يتم العثور على عناصر مطابقة.")
+        if action=="replace" and len(selected)>MAX_BATCH_IDS: raise ValueError(f"عدد العناصر {len(selected)} ويتجاوز حد الاستبدال الحالي {MAX_BATCH_IDS}.")
+        if len(selected)>5000: raise ValueError("عدد العناصر يتجاوز حد 5000.")
+        ids=[int(o.path_id) for o in selected]
+        outdir=workdir()/"scope"; outdir.mkdir(exist_ok=True)
+        if action=="extract":
+            made=[]
+            for o in selected:
+                try:
+                    if typ(o)=="TextAsset":
+                        parsed=o.parse_as_object(); raw=getattr(parsed,"m_Script",None)
+                        if raw is None: continue
+                        content=raw.decode("utf-8","replace") if isinstance(raw,bytes) else str(raw)
+                        ext="txt"
+                    else:
+                        data=o.parse_as_dict()
+                        if not isinstance(data,dict): continue
+                        content=json.dumps(data,ensure_ascii=False,indent=2,default=str); ext="json"
+                    q=outdir/f"ZYRON_{int(o.path_id)}_{clean_name(name(o))}.{ext}"; q.write_text(content,encoding="utf-8"); made.append(q)
+                except Exception: log.exception("Mass scope export item failed")
+            del env; gc.collect()
+            if not made: raise ValueError("لم أجد عناصر قابلة للاستخراج.")
+            archive=workdir()/"ZYRON_MASS_SCOPE_EXPORT.zip"
+            with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+                for q in made: z.write(q,q.name)
+            return jsonify(ok=True,count=len(made),download=url_for("download",filename=archive.name))
+        if action!="replace": raise ValueError("العملية غير مدعومة.")
+        f=request.files.get("file")
+        if not f: raise ValueError("ارفع ملف ZIP.")
+        zpath=workdir()/"scope_replace.zip"; f.save(zpath)
+        objmap={int(o.path_id):o for o in selected}; ok=[]; failed=[]
+        with zipfile.ZipFile(zpath) as z:
+            members=[m for m in z.infolist() if not m.is_dir()]
+            if len(members)>5000 or sum(m.file_size for m in members)>500*1024*1024: raise ValueError("ZIP أكبر من الحدود المسموحة.")
+            for m in members:
+                base=Path(m.filename).name
+                if Path(base).suffix.lower() not in {".txt",".json"}: continue
+                mt=re.match(r"^(?:ZYRON|OUSIM)_(-?\d+)(?:_|$)",Path(base).stem,re.I)
+                try: pid=int(mt.group(1)) if mt else int(Path(base).stem)
+                except ValueError: failed.append(base+": اسم الملف لا يحتوي PathID"); continue
+                obj=objmap.get(pid)
+                if obj is None: continue
+                try:
+                    content=z.read(m).decode("utf-8-sig")
+                    if Path(base).suffix.lower()==".txt" and typ(obj)=="TextAsset":
+                        a=obj.parse_as_object(); a.m_Script=content; a.save()
+                    else:
+                        data=json.loads(content)
+                        if not isinstance(data,dict): raise ValueError("يجب أن يكون JSON object")
+                        obj.patch(data)
+                    ok.append(pid)
+                except Exception as e: failed.append(f"{pid}: {str(e)[:120]}")
+        if not ok: raise ValueError("لم ينجح استبدال أي عنصر مطابق.")
+        raw=env.file.save(packer="original"); out=workdir()/"ZYRON_MASS_SCOPE_MODIFIED.unity"; out.write_bytes(raw); shutil.copy2(out,current_asset())
+        del env; gc.collect()
+        return jsonify(ok=True,success=len(ok),count=len(ok),failed=failed,download=url_for("download",filename=out.name))
+    except Exception as e:
+        log.exception("Mass scope failed"); return jsonify(ok=False,error=str(e)[:500]),400
+
+@app.post("/wall-zip")
+@logged_in
+def wall_zip():
+    env = None
+    try:
+        upload = request.files.get("file")
+        if not upload:
+            raise ValueError("ارفع ملف ZIP للخريطة.")
+        packer = request.form.get("packer", "original")
+        if packer not in {"original", "lzma", "lz4", "lz4hc", "none"}:
+            raise ValueError("طريقة الضغط غير صحيحة.")
+        source_zip = workdir() / "wall_map_source.zip"
+        upload.save(source_zip)
+        with zipfile.ZipFile(source_zip, "r") as archive:
+            infos = archive.infolist()
+            files = [(index, info) for index, info in enumerate(infos) if not info.is_dir() and info.file_size > 0]
+            if not files:
+                raise ValueError("ملف ZIP لا يحتوي ملفات قابلة للمعالجة.")
+            if len(infos) > 5000:
+                raise ValueError("يحتوي ZIP على أكثر من 5000 عنصر.")
+            if sum(info.file_size for info in infos) > 300 * 1024 * 1024:
+                raise ValueError("الحجم الإجمالي لمحتويات ZIP يتجاوز 300MB على الاستضافة المجانية.")
+            member_index, largest = max(files, key=lambda pair: pair[1].file_size)
+            if largest.file_size > 200 * 1024 * 1024:
+                raise ValueError("أكبر ملف داخل ZIP يتجاوز 200MB.")
+            temp_asset = workdir() / ("wall_asset_" + secure_filename(Path(largest.filename).name))
+            temp_asset.write_bytes(archive.read(largest))
+
+        env = ArisuFxPy.load(str(temp_asset))
+        matched = changed_objects = changed_values = 0
+        for obj in env.objects:
+            if typ(obj).casefold() != "meshcollider":
+                continue
+            matched += 1
+            data = obj.parse_as_dict()
+            if not isinstance(data, dict):
+                continue
+            def flip(value):
+                count = 0
+                if isinstance(value, dict):
+                    for key, item in list(value.items()):
+                        if item is False:
+                            value[key] = True
+                            count += 1
+                        elif isinstance(item, str) and item.casefold() == "false":
+                            value[key] = "true"
+                            count += 1
+                        else:
+                            count += flip(item)
+                elif isinstance(value, list):
+                    for index, item in enumerate(value):
+                        if item is False:
+                            value[index] = True
+                            count += 1
+                        elif isinstance(item, str) and item.casefold() == "false":
+                            value[index] = "true"
+                            count += 1
+                        else:
+                            count += flip(item)
+                return count
+            count = flip(data)
+            if count:
+                obj.patch(data)
+                changed_objects += 1
+                changed_values += count
+        if matched == 0:
+            raise ValueError("لم أجد MeshCollider داخل أكبر ملف في ZIP.")
+        if changed_objects == 0:
+            raise ValueError("لم أجد قيماً false قابلة للتغيير داخل MeshCollider.")
+        modified = env.file.save(packer=packer)
+        if not isinstance(modified, (bytes, bytearray)):
+            raise TypeError("المكتبة لم تُرجع ملف Unity صالحاً.")
+        del env
+        env = None
+        gc.collect()
+        output = workdir() / f"{Path(upload.filename or 'map').stem}_WALL_FIXED_{packer}.zip"
+        with zipfile.ZipFile(source_zip, "r") as src, zipfile.ZipFile(output, "w") as dst:
+            dst.comment = src.comment
+            for index, info in enumerate(src.infolist()):
+                if index == member_index:
+                    dst.writestr(info, bytes(modified))
+                elif info.is_dir():
+                    dst.writestr(info, b"")
+                else:
+                    with src.open(info, "r") as incoming, dst.open(info, "w") as outgoing:
+                        shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+        temp_asset.unlink(missing_ok=True)
+        message = f"تم تعديل أكبر ملف داخل ZIP. MeshCollider: {matched}، العناصر المعدلة: {changed_objects}، القيم المعدلة: {changed_values}، الضغط: {packer.upper()}."
+        return jsonify(ok=True, message=message, download=url_for("download", filename=output.name))
+    except Exception as e:
+        if env is not None:
+            del env
+        gc.collect()
+        log.exception("Wall ZIP processing failed")
+        return jsonify(ok=False, error=str(e)[:500]), 400
+
+@app.post("/text-zip")
+@logged_in
+def text_zip():
+    try:
+        f=request.files.get("file"); search=request.form.get("search",""); replacement=request.form.get("replacement","")
+        if not f: raise ValueError("اختر ملف ZIP.")
+        if not search: raise ValueError("قيمة البحث لا يمكن أن تكون فارغة.")
+        src=workdir()/"text_source.zip"; f.save(src); out=workdir()/"ZYRON_TEXT_REPLACED.zip"
+        changed=total=0
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as zout:
+            infos=zin.infolist()
+            if len(infos)>5000 or sum(i.file_size for i in infos)>500*1024*1024: raise ValueError("ZIP أكبر من الحدود المسموحة.")
+            for info in infos:
+                if info.is_dir(): zout.writestr(info,b""); continue
+                if Path(info.filename).suffix.lower()==".txt":
+                    if info.file_size>32*1024*1024: raise ValueError("يوجد ملف TXT يتجاوز 32MB.")
+                    raw=zin.read(info)
+                    try: txt=raw.decode("utf-8-sig")
+                    except UnicodeDecodeError: zout.writestr(info,raw); continue
+                    n=txt.count(search)
+                    if n: txt=txt.replace(search,replacement); raw=txt.encode("utf-8"); changed+=1; total+=n
+                    zout.writestr(info,raw)
+                else:
+                    with zin.open(info) as a,zout.open(info,"w") as b: shutil.copyfileobj(a,b,1024*1024)
+        if not changed: out.unlink(missing_ok=True); raise ValueError("لم يتم العثور على النص داخل ملفات TXT.")
+        return jsonify(ok=True,changed_files=changed,replacements=total,download=url_for("download",filename=out.name))
+    except Exception as e: return jsonify(ok=False,error=str(e)[:400]),400
+
+@app.post("/script-tool")
+@logged_in
+def script_tool():
+    env = None
+    try:
+        action = request.form.get("action")
+        env = ArisuFxPy.load(str(current_asset()))
+        changed = 0
+        matched = 0
+        if action == "mesh":
+            def flip(value):
+                count = 0
+                if isinstance(value, dict):
+                    for key, item in list(value.items()):
+                        if item is False:
+                            value[key] = True
+                            count += 1
+                        elif isinstance(item, str) and item.casefold() == "false":
+                            value[key] = "true"
+                            count += 1
+                        else:
+                            count += flip(item)
+                elif isinstance(value, list):
+                    for index, item in enumerate(value):
+                        if item is False:
+                            value[index] = True
+                            count += 1
+                        elif isinstance(item, str) and item.casefold() == "false":
+                            value[index] = "true"
+                            count += 1
+                        else:
+                            count += flip(item)
+                return count
+
+            changed_objects = 0
+            for obj in env.objects:
+                if typ(obj).casefold() != "meshcollider":
+                    continue
+                matched += 1
+                data = obj.parse_as_dict()
+                if not isinstance(data, dict):
+                    continue
+                count = flip(data)
+                if count:
+                    obj.patch(data)
+                    changed += count
+                    changed_objects += 1
+            if matched == 0:
+                raise ValueError("لم أجد أي عنصر Type: MeshCollider في ملف Unity.")
+            if changed_objects == 0:
+                raise ValueError("لم أجد قيماً false قابلة للتغيير داخل عناصر MeshCollider.")
+            suffix = "MESHCOLLIDER_TEST"
+        elif action == "avatar":
+            maps = {
+                -9165109095992080675: {
+                    "bone_Head": "bone_Neck", "bone_Hips_Dummy": "bone_Head",
+                    "bone_Spine": "bone_Head", "bone_Spine1": "bone_Head",
+                },
+                2680591970127643204: {
+                    "bone_Head": "bone_Neck", "bone_Spine": "bone_Head",
+                    "bone_Spine1": "bone_Head",
+                },
+            }
+            objmap = {int(obj.path_id): obj for obj in env.objects}
+            for pid, mapping in maps.items():
+                obj = objmap.get(pid)
+                if obj is None:
+                    raise ValueError(f"PathID المطلوب غير موجود: {pid}")
+                data = obj.parse_as_dict()
+                if not isinstance(data, dict):
+                    raise ValueError(f"تعذّرت قراءة بيانات PathID: {pid}")
+                keys = sorted(mapping, key=len, reverse=True)
+                pattern = re.compile("|".join(re.escape(key) for key in keys))
+                counts = {key: 0 for key in keys}
+                def walk(value):
+                    if isinstance(value, dict):
+                        for key, child in list(value.items()):
+                            value[key] = walk(child)
+                        return value
+                    if isinstance(value, list):
+                        for index, child in enumerate(value):
+                            value[index] = walk(child)
+                        return value
+                    if isinstance(value, tuple):
+                        return tuple(walk(child) for child in value)
+                    if isinstance(value, str):
+                        def replace_match(match):
+                            old = match.group(0)
+                            counts[old] += 1
+                            return mapping[old]
+                        return pattern.sub(replace_match, value)
+                    return value
+                data = walk(data)
+                found = sum(counts.values())
+                if found == 0:
+                    raise ValueError(f"لم أجد أسماء العظام المطلوبة داخل PathID: {pid}")
+                obj.patch(data)
+                changed += found
+            suffix = "AVATAR_HEADSHOT"
+        else:
+            raise ValueError("الأداة غير معروفة.")
+
+        raw = env.file.save(packer="original")
+        if not isinstance(raw, (bytes, bytearray)):
+            raise TypeError("المكتبة لم تُرجع ملف Unity صالحاً.")
+        out = workdir() / f"ZYRON_{suffix}.unity"
+        out.write_bytes(raw)
+        shutil.copy2(out, current_asset())
+        del env
+        gc.collect()
+        return jsonify(ok=True, message=f"اكتملت الأداة. عدد التغييرات: {changed}.", download=url_for("download", filename=out.name))
+    except Exception as e:
+        if env is not None:
+            del env
+        gc.collect()
+        log.exception("Script tool failed")
+        return jsonify(ok=False, error=str(e)[:450]), 400
 
 @app.get("/download/<path:filename>")
 @logged_in
