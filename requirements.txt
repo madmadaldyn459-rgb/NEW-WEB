@@ -1,0 +1,4 @@
+Flask==3.1.1
+gunicorn==23.0.0
+ArisuFxPy==1.25.7
+Pillow>=10.4.0
