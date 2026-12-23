@@ -401,7 +401,7 @@ def delete_objects():
                 continue
             for pid, obj in list(object_table.items()):
                 try:
-                    object_id = int(pid)
+                    object_id = int(getattr(obj, "path_id", pid))
                     if mode == "pathid":
                         selected = object_id in wanted_ids
                     elif mode == "type":
@@ -426,9 +426,14 @@ def delete_objects():
         for asset, ids_to_remove in by_asset.values():
             table = asset.objects
             for pid in ids_to_remove:
-                if pid in table:
-                    del table[pid]
-                    removed_count += 1
+                            for key, obj in list(table.items()):
+                try:
+                    if int(getattr(obj, "path_id", key)) == pid:
+                        del table[key]
+                        removed_count += 1
+                        break
+                except (TypeError, ValueError):
+                    continue
             # Remove script-type table references to the deleted local IDs.
             script_types = getattr(asset, "script_types", None)
             if isinstance(script_types, list):
