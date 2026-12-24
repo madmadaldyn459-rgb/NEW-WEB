@@ -425,15 +425,17 @@ def delete_objects():
         removed_count = 0
         for asset, ids_to_remove in by_asset.values():
             table = asset.objects
+
             for pid in ids_to_remove:
-                            for key, obj in list(table.items()):
-                try:
-                    if int(getattr(obj, "path_id", key)) == pid:
-                        del table[key]
-                        removed_count += 1
-                        break
-                except (TypeError, ValueError):
-                    continue
+                for key, obj in list(table.items()):
+                    try:
+                        if int(getattr(obj, "path_id", key)) == pid:
+                            del table[key]
+                            removed_count += 1
+                            break
+                    except (TypeError, ValueError):
+                        continue
+
             # Remove script-type table references to the deleted local IDs.
             script_types = getattr(asset, "script_types", None)
             if isinstance(script_types, list):
@@ -441,6 +443,7 @@ def delete_objects():
                     item for item in script_types
                     if int(getattr(item, "local_identifier_in_file", -1)) not in set(ids_to_remove)
                 ]
+
             # Remove matching AssetBundle container entries where the pointer can be resolved.
             bundle_data = getattr(asset, "assetbundle", None)
             container_entries = getattr(bundle_data, "m_Container", None) if bundle_data is not None else None
