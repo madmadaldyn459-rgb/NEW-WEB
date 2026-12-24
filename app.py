@@ -391,6 +391,14 @@ def delete_objects():
         wanted_ids = set(parse_ids(value)) if mode == "pathid" else None
         env = ArisuFxPy.load(str(current_asset()))
         files = getattr(env, "files", None)
+
+log.error("DELETE DEBUG ENV TYPE: %s", type(env).__name__)
+log.error("DELETE DEBUG ENV ATTRS: %s", [x for x in dir(env) if not x.startswith("_")])
+for key, item in (files or {}).items():
+    log.error("DELETE DEBUG FILE: key=%s type=%s attrs=%s", key, type(item).__name__, [x for x in dir(item) if not x.startswith("_")])
+
+if not isinstance(files, dict) or not files:
+    raise ValueError("لم أستطع الوصول إلى جداول ملفات Unity الداخلية.")
         if not isinstance(files, dict) or not files:
             raise ValueError("لم أستطع الوصول إلى جداول ملفات Unity الداخلية.")
         matches = []
