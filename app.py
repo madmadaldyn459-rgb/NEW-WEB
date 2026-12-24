@@ -1,4 +1,4 @@
-import os, re, json, zipfile, shutil, secrets, logging, gc, copy, urllib.request
+import os, re, json, zipfile, shutil, secrets, logging, gc, copy, urllib.request, ast
 from pathlib import Path
 from io import BytesIO
 from PIL import Image
@@ -203,7 +203,7 @@ def replace():
                     if fmt=="txt":
                         data=json.loads(text)
                         if not isinstance(data,dict): raise ValueError("TXT لهذا النوع يجب أن يحتوي JSON object.")
-                    obj.patch(json.loads(json.dumps(data)))
+                    _patch_object_data(obj, json.loads(json.dumps(data)))
                 ok.append(pid)
             except Exception as e: failed.append(f"{pid}: {str(e)[:120]}")
         if not ok: raise ValueError("لم ينجح أي استبدال. "+ " | ".join(failed[:8]))
@@ -247,7 +247,7 @@ def replace_zip():
                     else:
                         d=json.loads(content)
                         if not isinstance(d,dict): raise ValueError("يجب أن يكون JSON object")
-                        obj.patch(d)
+                        _patch_object_data(obj, d)
                     ok.append(pid)
                 except Exception as e: failed.append(f"{pid}: {str(e)[:100]}")
                 finally: tmp.unlink(missing_ok=True)
@@ -284,7 +284,7 @@ def replace_pairs_route():
                 else:
                     data=json.loads(content)
                     if not isinstance(data,dict): raise ValueError("يجب أن يكون JSON object")
-                    obj.patch(data)
+                    _patch_object_data(obj, data)
                 ok.append(pid)
             except Exception as e: failed.append((pid,str(e)[:160]))
         if not ok: raise ValueError("لم ينجح استبدال أي ملف. "+" | ".join(str(x) for x in failed[:8]))
@@ -324,7 +324,7 @@ def location_reveal():
             obj=objmap.get(pid)
             if obj is None: skipped.append(pid); continue
             if typ(obj).casefold()!="shader": skipped.append(pid); continue
-            try: obj.patch(copy.deepcopy(patch)); changed.append(pid)
+            try: _patch_object_data(obj, copy.deepcopy(patch)); changed.append(pid)
             except Exception: skipped.append(pid); log.exception("Location reveal patch failed: %s",pid)
         if not changed: raise ValueError("لم يتم العثور على Shader صالح للتعديل ضمن PathID المحددة.")
         raw=env.file.save(packer="original"); out=workdir()/f"ZYRON_LOCATION_{kind.upper()}_{color.upper()}.unity"; out.write_bytes(raw); shutil.copy2(out,current_asset())
@@ -648,7 +648,7 @@ def mass_scope():
                             raise
                         if not isinstance(data,dict):
                             raise ValueError("يجب أن يكون محتوى الملف JSON object")
-                        obj.patch(data)
+                        _patch_object_data(obj, data)
                     ok.append(pid)
                 except Exception as e:
                     failed.append(f"{pid}: {str(e)[:120]}")
@@ -731,7 +731,7 @@ def wall_zip():
                 return count
             count = flip(data)
             if count:
-                obj.patch(data)
+                _patch_object_data(obj, data)
                 changed_objects += 1
                 changed_values += count
         if matched == 0:
@@ -793,8 +793,44 @@ def _encode_text_payload(text, encoding):
     return text.encode(encoding)
 
 
+def _coerce_json_to_original_types(original, incoming):
+    """Restore byte-valued Unity fields that JSON exports represent as strings."""
+    if isinstance(original, (bytes, bytearray, memoryview)) and isinstance(incoming, str):
+        value = incoming
+        # json.dumps(..., default=str) writes bytes as Python repr, e.g. b'\x00'.
+        try:
+            parsed = ast.literal_eval(value)
+            if isinstance(parsed, (bytes, bytearray)):
+                return bytes(parsed)
+        except Exception:
+            pass
+        return value.encode("utf-8", "surrogateescape")
+    if isinstance(original, dict) and isinstance(incoming, dict):
+        result = dict(incoming)
+        for key, value in list(result.items()):
+            if key in original:
+                result[key] = _coerce_json_to_original_types(original[key], value)
+        return result
+    if isinstance(original, (list, tuple)) and isinstance(incoming, list):
+        result = list(incoming)
+        for index, value in enumerate(result[:len(original)]):
+            result[index] = _coerce_json_to_original_types(original[index], value)
+        return result
+    return incoming
+
+
+def _patch_object_data(obj, data):
+    """Patch a Unity object while preserving bytes fields from its original typetree."""
+    if not isinstance(data, dict):
+        raise ValueError("بيانات الاستبدال يجب أن تكون JSON object.")
+    original = obj.parse_as_dict()
+    if isinstance(original, dict):
+        data = _coerce_json_to_original_types(original, data)
+    obj.patch(data)
+
+
 def _patch_text_asset(obj, text):
-    """Patch a TextAsset using ArisuFxPy's ObjectReader API."""
+    """Patch a TextAsset using ArisuFxPy's documented parsed-class API."""
     if not isinstance(text, str):
         raise TypeError("محتوى TextAsset يجب أن يكون نصاً.")
     parsed = obj.parse_as_object()
@@ -976,7 +1012,7 @@ def script_tool():
                     continue
                 count = flip(data)
                 if count:
-                    obj.patch(data)
+                    _patch_object_data(obj, data)
                     changed += count
                     changed_objects += 1
             if matched == 0:
@@ -1028,7 +1064,7 @@ def script_tool():
                 found = sum(counts.values())
                 if found == 0:
                     raise ValueError(f"لم أجد أسماء العظام المطلوبة داخل PathID: {pid}")
-                obj.patch(data)
+                _patch_object_data(obj, data)
                 changed += found
             suffix = "AVATAR_HEADSHOT"
         else:
