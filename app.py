@@ -412,8 +412,37 @@ def delete_objects():
                         matches.append((asset, object_id, obj))
                 except Exception:
                     continue
+
         if not matches:
+            listed_ids = set()
+            try:
+                listed_ids = {int(obj.path_id) for obj in env.objects}
+            except Exception:
+                pass
+
+            table_ids = set()
+            for asset in files.values():
+                table = getattr(asset, "objects", None)
+                if isinstance(table, dict):
+                    for key, obj in table.items():
+                        try:
+                            table_ids.add(int(getattr(obj, "path_id", key)))
+                        except Exception:
+                            pass
+
+            log.error(
+                "DELETE DEBUG: requested=%s listed=%s table=%s",
+                sorted(wanted_ids or []),
+                len(listed_ids),
+                len(table_ids)
+            )
+            log.error(
+                "DELETE DEBUG: requested_in_listing=%s requested_in_tables=%s",
+                sorted((wanted_ids or set()) & listed_ids),
+                sorted((wanted_ids or set()) & table_ids)
+            )
             raise ValueError("لم يتم العثور على عناصر مطابقة.")
+
         if len(matches) > 5000:
             raise ValueError("عدد العناصر المحددة يتجاوز حد الحذف 5000.")
 
