@@ -395,10 +395,18 @@ def delete_objects():
             raise ValueError("لم أستطع الوصول إلى جداول ملفات Unity الداخلية.")
         matches = []
         owners = []
+
         for asset in files.values():
             object_table = getattr(asset, "objects", None)
-            if not isinstance(object_table, dict):
+            log.error(
+                "DELETE DEBUG: asset=%s objects_type=%s objects_count=%s",
+                type(asset).__name__,
+                type(object_table).__name__,
+                len(object_table) if object_table is not None and hasattr(object_table, "__len__") else "unknown"
+            )
+            if object_table is None:
                 continue
+
             for pid, obj in list(object_table.items()):
                 try:
                     object_id = int(getattr(obj, "path_id", pid))
