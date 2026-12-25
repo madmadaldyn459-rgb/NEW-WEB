@@ -57,6 +57,91 @@ def parse_ids(raw):
     if len(ids)>MAX_BATCH_IDS: raise ValueError(f"الحد الأقصى {MAX_BATCH_IDS} PathID.")
     return ids
 
+def _txt_safe_value(value):
+    """Convert typetree values into a lossless, printable TXT representation."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"__ZYRON_BYTES_HEX__": bytes(value).hex()}
+    if isinstance(value, dict):
+        return {str(k): _txt_safe_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_txt_safe_value(v) for v in value]
+    # Unity object pointers are represented explicitly instead of losing them
+    # through a generic repr() string.
+    pointer_fields = ("m_FileID", "m_PathID")
+    if all(hasattr(value, field) for field in pointer_fields):
+        return {"__ZYRON_PPTR__": {
+            "m_FileID": int(getattr(value, "m_FileID")),
+            "m_PathID": int(getattr(value, "m_PathID")),
+        }}
+    if hasattr(value, "__dict__"):
+        try:
+            return {str(k): _txt_safe_value(v) for k, v in vars(value).items()
+                    if not str(k).startswith("_")}
+        except Exception:
+            pass
+    return repr(value)
+
+
+def _object_txt_dump(obj):
+    """Export one Unity object as a readable TXT typetree dump.
+
+    TextAsset remains plain text. Other types are exported as their parsed
+    Unity fields. If strict byte-count validation fails, retry without that
+    final size check and preserve any unconsumed object tail as hexadecimal.
+    """
+    import pprint
+    object_type = typ(obj)
+    object_name = name(obj)
+    if object_type == "TextAsset":
+        try:
+            parsed = obj.parse_as_object()
+        except Exception:
+            parsed = obj.parse_as_object(check_read=False)
+        raw = getattr(parsed, "m_Script", None)
+        if raw is None:
+            raise ValueError("TextAsset لا يحتوي m_Script.")
+        return raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else str(raw)
+
+    parse_mode = "strict"
+    parse_error = None
+    try:
+        data = obj.parse_as_dict()
+    except Exception as exc:
+        parse_error = str(exc)
+        parse_mode = "unchecked"
+        data = obj.parse_as_dict(check_read=False)
+    if not isinstance(data, dict):
+        raise ValueError("لم يُرجع Unity typetree بنية حقول قابلة للتصدير.")
+
+    tail_hex = ""
+    if parse_mode == "unchecked":
+        try:
+            raw_data = obj.get_raw_data()
+            current_pos = int(obj.Position)
+            byte_start = int(obj.byte_start)
+            consumed = max(0, min(len(raw_data), current_pos - byte_start))
+            tail_hex = raw_data[consumed:].hex()
+        except Exception:
+            # Keep the parsed tree, but never fabricate bytes if offsets are unknown.
+            tail_hex = ""
+
+    tree_text = pprint.pformat(_txt_safe_value(data), width=100, sort_dicts=False, compact=False)
+    header = [
+        "ZYRON UNITY TEXT DUMP v1",
+        f"PathID: {int(obj.path_id)}",
+        f"Type: {object_type}",
+        f"Name: {object_name}",
+        f"Parser: {parse_mode}",
+    ]
+    if parse_error:
+        header.append("ParserNote: " + parse_error.replace("\n", " ")[:300])
+    header.extend(["", "========== UNITY FIELDS ==========", tree_text])
+    if tail_hex:
+        header.extend(["", "========== UNPARSED OBJECT TAIL (HEX) ==========", tail_hex])
+    return "\n".join(header) + "\n"
+
 def current_asset():
     p=workdir()/"current.unity"
     if not p.is_file(): raise ValueError("ارفع ملف Unity أولاً.")
@@ -138,140 +223,60 @@ def pathids():
         return jsonify(ok=True,count=len(rows),download=url_for("download",filename=out.name))
     except Exception as e: return jsonify(ok=False,error=str(e)[:400]),400
 
-def _json_safe(value):
-    """Convert parsed Unity values into JSON-serializable values."""
-    if isinstance(value, dict):
-        return {str(k): _json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(v) for v in value]
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        import base64
-        return {"__binary_base64__": base64.b64encode(bytes(value)).decode("ascii"),
-                "__encoding__": "base64"}
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if hasattr(value, "__dict__"):
-        try:
-            return _json_safe(vars(value))
-        except Exception:
-            pass
-    return str(value)
-
-
-def _raw_object_bytes(obj):
-    """Best-effort access to the serialized bytes when typetree parsing fails."""
-    for attr in ("get_raw_data", "get_raw_bytes"):
-        method = getattr(obj, attr, None)
-        if callable(method):
-            try:
-                raw = method()
-                if isinstance(raw, (bytes, bytearray, memoryview)):
-                    return bytes(raw)
-            except Exception:
-                pass
-    for attr in ("raw_data", "_raw_data", "data"):
-        try:
-            raw = getattr(obj, attr, None)
-            if callable(raw):
-                raw = raw()
-            if isinstance(raw, (bytes, bytearray, memoryview)):
-                return bytes(raw)
-        except Exception:
-            pass
-    return None
-
-
-def _extract_txt_content(obj, pid):
-    """TXT export for every Unity type: readable typetree first, raw Base64 fallback."""
-    object_type = typ(obj)
-    # TextAsset should remain a normal editable/readable text file.
-    if object_type == "TextAsset":
-        parsed = obj.parse_as_object()
-        raw = getattr(parsed, "m_Script", None)
-        if raw is not None:
-            if isinstance(raw, bytes):
-                return raw.decode("utf-8", "replace")
-            return str(raw)
-
-    parse_error = None
-    try:
-        value = obj.parse_as_dict()
-        if isinstance(value, dict):
-            payload = {
-                "_ZYRON_FORMAT": "Unity object TXT export",
-                "PathID": int(pid),
-                "Type": object_type,
-                "Name": name(obj),
-                "Data": _json_safe(value),
-            }
-            return json.dumps(payload, ensure_ascii=False, indent=2)
-        parse_error = "parse_as_dict لم يُرجع بيانات منظمة"
-    except Exception as exc:
-        parse_error = f"{type(exc).__name__}: {exc}"
-
-    # Some Unity objects have no usable typetree. Preserve their serialized
-    # bytes in a text-safe Base64 envelope instead of rejecting the TXT export.
-    raw = _raw_object_bytes(obj)
-    if raw is not None:
-        import base64
-        payload = {
-            "_ZYRON_FORMAT": "Unity object raw-data TXT export",
-            "PathID": int(pid),
-            "Type": object_type,
-            "Name": name(obj),
-            "Encoding": "base64",
-            "ByteLength": len(raw),
-            "Data": base64.b64encode(raw).decode("ascii"),
-            "ParseNote": parse_error,
-        }
-        return json.dumps(payload, ensure_ascii=False, indent=2)
-    raise ValueError(f"تعذّر استخراج {object_type} (PathID {pid}) حتى بصيغته الخام: {parse_error}")
-
-
 @app.post("/extract")
 @logged_in
 def extract():
     env = None
     try:
-        data=request.get_json(force=True)
-        fmt=data.get("format","txt").lower()
-        if fmt not in ("txt","json"): raise ValueError("الصيغة غير مدعومة.")
-        ids=parse_ids(data.get("ids",""))
-        env=ArisuFxPy.load(str(current_asset()))
-        objmap={int(o.path_id):o for o in env.objects}
-        out=workdir()/"exports"; out.mkdir(exist_ok=True)
-        made=[]
-        missing=[]
+        data = request.get_json(force=True)
+        fmt = data.get("format", "txt").lower()
+        if fmt not in ("txt", "json"):
+            raise ValueError("الصيغة غير مدعومة.")
+        ids = parse_ids(data.get("ids", ""))
+        env = ArisuFxPy.load(str(current_asset()))
+        objmap = {int(o.path_id): o for o in env.objects}
+        out = workdir() / "exports"
+        out.mkdir(exist_ok=True)
+        made = []
+        failed = []
         for pid in ids:
-            obj=objmap.get(pid)
+            obj = objmap.get(pid)
             if obj is None:
-                missing.append(pid)
+                failed.append(f"{pid}: PathID غير موجود")
                 continue
-            if fmt == "txt":
-                content=_extract_txt_content(obj, pid)
-            else:
-                val=obj.parse_as_dict()
-                if not isinstance(val,dict):
-                    raise ValueError(f"العنصر PathID {pid} لا يملك بيانات JSON منظمة.")
-                content=json.dumps(_json_safe(val),ensure_ascii=False,indent=2)
-            target=out/f"ZYRON_{pid}_{clean_name(name(obj))}.{fmt}"
-            target.write_text(content,encoding="utf-8")
-            made.append(target)
+            try:
+                if fmt == "txt":
+                    content = _object_txt_dump(obj)
+                else:
+                    val = obj.parse_as_dict()
+                    if not isinstance(val, dict):
+                        raise ValueError("لم يُرجع العنصر JSON object")
+                    content = json.dumps(val, ensure_ascii=False, indent=2, default=str)
+                target = out / f"ZYRON_{pid}_{clean_name(name(obj))}.{fmt}"
+                target.write_text(content, encoding="utf-8", errors="surrogateescape")
+                made.append(target)
+            except Exception as item_error:
+                log.exception("Object export failed: PathID %s", pid)
+                failed.append(f"{pid} ({typ(obj)}): {str(item_error)[:180]}")
+        del env
+        env = None
+        gc.collect()
         if not made:
-            raise ValueError("لم يتم العثور على PathID صالح للاستخراج. تأكد من الأرقام المدخلة.")
-        archive=workdir()/f"ZYRON_Exports_{fmt.upper()}.zip"
-        with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+            detail = " | ".join(failed[:6])
+            raise ValueError("لم يتم استخراج أي عنصر. " + detail)
+        archive = workdir() / f"ZYRON_Exports_{fmt.upper()}.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             for target in made:
-                z.write(target,target.name)
+                z.write(target, target.name)
                 target.unlink(missing_ok=True)
-        return jsonify(ok=True,download=url_for("download",filename=archive.name),count=len(made),missing=missing)
+        return jsonify(ok=True, download=url_for("download", filename=archive.name),
+                       count=len(made), failed=failed)
     except Exception as e:
-        log.exception("Object extraction failed")
-        return jsonify(ok=False,error=str(e)[:700]),400
+        log.exception("Export failed")
+        return jsonify(ok=False, error=str(e)[:700]), 400
     finally:
         if env is not None:
-            try: del env
-            except Exception: pass
+            del env
             gc.collect()
 
 @app.post("/replace")
@@ -681,33 +686,28 @@ def mass_scope():
             for o in selected:
                 try:
                     if fmt=="txt":
-                        if typ(o)!="TextAsset":
-                            skipped.append(str(int(o.path_id))); continue
-                        parsed=o.parse_as_object()
-                        raw=getattr(parsed,"m_Script",None)
-                        if raw is None:
-                            skipped.append(str(int(o.path_id))); continue
-                        content=raw.decode("utf-8","replace") if isinstance(raw,bytes) else str(raw)
+                        content=_object_txt_dump(o)
                     else:
                         data=o.parse_as_dict()
                         if not isinstance(data,dict):
-                            skipped.append(str(int(o.path_id))); continue
+                            raise ValueError("لم يُرجع العنصر JSON object")
                         content=json.dumps(data,ensure_ascii=False,indent=2,default=str)
                     q=outdir/f"ZYRON_{int(o.path_id)}_{clean_name(name(o))}.{fmt}"
-                    q.write_text(content,encoding="utf-8")
+                    q.write_text(content,encoding="utf-8",errors="surrogateescape")
                     made.append(q)
-                except Exception:
-                    log.exception("Mass scope export item failed")
-                    skipped.append(str(int(o.path_id)))
+                except Exception as item_error:
+                    log.exception("Mass scope export item failed: PathID %s", o.path_id)
+                    skipped.append(f"{int(o.path_id)} ({typ(o)}): {str(item_error)[:140]}")
             del env; env=None; gc.collect()
             if not made:
-                if fmt=="txt":
-                    raise ValueError("لم أجد عناصر TextAsset قابلة للاستخراج بصيغة TXT. جرّب JSON أو اختر Type = TextAsset.")
-                raise ValueError("لم أجد عناصر قابلة للاستخراج بهذه الصيغة.")
+                details=" | ".join(skipped[:6])
+                raise ValueError("لم يتم استخراج أي عنصر بهذه الصيغة. " + details)
             archive=workdir()/"ZYRON_MASS_SCOPE_EXPORT.zip"
             with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
-                for q in made: z.write(q,q.name)
-            return jsonify(ok=True,count=len(made),skipped=len(skipped),download=url_for("download",filename=archive.name),message=f"تم استخراج {len(made)} ملف بصيغة {fmt.upper()}.")
+                for q in made:
+                    z.write(q,q.name)
+                    q.unlink(missing_ok=True)
+            return jsonify(ok=True,count=len(made),skipped=len(skipped),failed=skipped,download=url_for("download",filename=archive.name),message=f"تم استخراج {len(made)} ملف بصيغة {fmt.upper()}.")
         if action!="replace":
             raise ValueError("العملية غير مدعومة.")
         f=request.files.get("file")
